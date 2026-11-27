@@ -76,7 +76,7 @@ const canvas = document.querySelector('.field');
 const ctx = canvas.getContext('2d');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 let width, height, frame, elapsed = 0, previous = 0, onscreen = true;
-const pointer = { targetX: 0, targetY: 0, x: 0, y: 0 };
+const pointer = { targetX: 0, targetY: 0, x: 0, y: 0, active: false, influence: 0 };
 function sculptureLayout(w, h) {
   const compact = w < 750;
   return {
@@ -92,14 +92,19 @@ function paint(now) {
   const dt = previous ? Math.min(now - previous, 80) / 1000 : 1 / 60;
   previous = now;
   if (!reduced.matches) elapsed += dt;
-  const follow = 1 - Math.exp(-dt / .085);
+  const follow = 1 - Math.exp(-dt / (pointer.active ? .045 : .17));
+  pointer.influence += (Number(pointer.active) - pointer.influence) * follow;
   pointer.x += (pointer.targetX - pointer.x) * follow;
   pointer.y += (pointer.targetY - pointer.y) * follow;
   ctx.clearRect(0,0,width,height);
   const layout = sculptureLayout(width, height);
   const scale = layout.scale;
-  const cx = layout.x + scale * .13 * pointer.x;
-  const cy = layout.y + scale * .10 * pointer.y;
+  // The resting point is off-center. Map each side across its own available span.
+  const cursorX = layout.x + pointer.x * (pointer.x < 0 ? layout.x : width - layout.x);
+  const cursorY = layout.y + pointer.y * (pointer.y < 0 ? layout.y : height - layout.y);
+  const reach = scale * .43;
+  const cx = layout.x + scale * .24 * pointer.x;
+  const cy = layout.y + scale * .19 * pointer.y;
   const yaw = pointer.x * .88;
   const pitch = .90 - pointer.y * .58;
   const roll = -.51 + pointer.x * .12;
@@ -127,7 +132,13 @@ function paint(now) {
       const k=scale/(1-.18*depth);
       const px=cx+k*(rx*cosRoll-py*sinRoll);
       const sy=cy+k*(rx*sinRoll+py*cosRoll);
-      if(j===0) ctx.moveTo(px,sy); else ctx.lineTo(px,sy);
+      // Bend the nearby filaments toward the cursor while keeping distant ones in place.
+      const dx = cursorX - px, dy = cursorY - sy;
+      const proximity = Math.max(0, 1 - (dx*dx + dy*dy) / (reach*reach));
+      const pull = .70 * pointer.influence * proximity * proximity;
+      const screenX = px + dx * pull, screenY = sy + dy * pull;
+      if (j === 0) ctx.moveTo(screenX, screenY);
+      else ctx.lineTo(screenX, screenY);
     }
     ctx.stroke();
   }
@@ -147,6 +158,7 @@ new ResizeObserver(()=>{
 new IntersectionObserver(([entry])=>{onscreen=entry.isIntersecting;previous=0;staticOrAnimate()}).observe(canvas);
 const stage = document.querySelector('.stage');
 function centerPointer() {
+  pointer.active = false;
   pointer.targetX = pointer.targetY = 0;
 }
 stage.addEventListener('pointermove', event => {
@@ -155,8 +167,11 @@ stage.addEventListener('pointermove', event => {
   const layout = sculptureLayout(rect.width, rect.height);
   if (!layout.scale) return;
   const clamp = value => Math.max(-1, Math.min(1, value));
-  pointer.targetX = clamp((event.clientX - rect.left - layout.x) / layout.scale);
-  pointer.targetY = clamp((event.clientY - rect.top - layout.y) / layout.scale);
+  const dx = event.clientX - rect.left - layout.x;
+  const dy = event.clientY - rect.top - layout.y;
+  pointer.targetX = clamp(dx / (dx < 0 ? layout.x : rect.width - layout.x));
+  pointer.targetY = clamp(dy / (dy < 0 ? layout.y : rect.height - layout.y));
+  pointer.active = true;
 });
 stage.addEventListener('pointerleave', centerPointer);
 stage.addEventListener('pointercancel', centerPointer);
@@ -164,6 +179,6 @@ window.addEventListener('blur', centerPointer);
 document.addEventListener('visibilitychange',()=>{previous=0;staticOrAnimate()});
 reduced.addEventListener('change', () => {
   centerPointer();
-  pointer.x = pointer.y = 0;
+  pointer.x = pointer.y = pointer.influence = 0;
   staticOrAnimate();
 });
